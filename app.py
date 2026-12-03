@@ -22,7 +22,7 @@ from logica_planos import (
     ocupacion, pct_del_lote, posicion_libre, rumbo_entradas_texto, rumbo_texto, superposiciones, tipos_conocidos,
     validar,
 )
-
+from excel_cuadros import generar_workbook
 st.set_page_config(page_title="Planos de siembra", layout="wide")
 puerta()          # si publicaste la app con una contraseña (ver acceso.py), la pide acá
 
