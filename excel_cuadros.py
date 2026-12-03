@@ -8,7 +8,8 @@ depende de lo ancho que es el ensayo en el campo:
     hasta 16 m -> 4 celdas · hasta 32 m -> 5 · hasta 64 m -> 6 · hasta 128 m -> 7 · más -> 8
 
 Si el nombre es largo, el recuadro se agranda lo necesario para que el nombre entre completo.
-Los recuadros se ordenan en ZURROS (franjas del campo), de izquierda a derecha, como están en el lote.
+Los recuadros se ordenan en ZURROS (franjas del campo): TODOS los ensayos de un zurro van en la
+MISMA FILA, de izquierda a derecha, como están en el lote.
 
 En cada recuadro:  nombre · tipo · entradas × tablones · hectáreas y parcelas · medidas ·
                    X (parcela 1) y flecha → de las entradas · flecha ↑ de los tablones (y su rumbo).
@@ -39,7 +40,8 @@ from shapely.ops import unary_union
 ANCHO_CELDA = 12.0                    # ancho de cada celda del plano (unidades de Excel)
 CELDAS_MIN, CELDAS_MAX = 3, 8         # tamaño mínimo y máximo de un recuadro, en celdas
 CORTES_ANCHO_M = (8, 16, 32, 64, 128)  # cada vez que el ensayo supera uno de estos anchos (m), el recuadro suma una celda
-MAX_CELDAS_POR_LINEA = 16             # si una franja tiene más, sigue en una segunda línea (así se imprime grande)
+MAX_CELDAS_POR_LINEA = 40             # un zurro SOLO pasa a una segunda línea si supera este ancho (casi nunca);
+                                      # antes eran 16 y por eso un ensayo podía caer «abajo» de sus vecinos
 FILAS_BLOQUE = 7
 
 NOMBRES_RUMBO = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSO", "SO", "OSO", "O", "ONO", "NO", "NNO"]
@@ -276,16 +278,33 @@ def _saltos_de_pagina(ws, unidades, usado):
         acumulado += alto
 
 
+def _repartir_en_lineas(items):
+    """Reparte los ensayos de UN zurro en líneas. Normalmente es UNA sola línea; solo si el zurro es más ancho que
+    MAX_CELDAS_POR_LINEA sigue en una segunda (y se avisa en el título)."""
+    lineas, actual, usadas = [], [], 0
+    for e in items:
+        d = _dim(e)
+        n = _celdas(e, d)
+        if actual and usadas + n > MAX_CELDAS_POR_LINEA:
+            lineas.append(actual)
+            actual, usadas = [], 0
+        actual.append((e, d, n))
+        usadas += n
+    if actual:
+        lineas.append(actual)
+    return lineas
+
+
 def _hoja_campo(ws, campo, mapa_zurro):
     ensayos, lote = campo["ensayos"], campo.get("lote")
     ws.sheet_view.showGridLines = False
     ws.sheet_view.zoomScale = 90
 
     bandas, th = _zurros(ensayos)
-    usado = max([sum(_celdas(e, _dim(e)) for e in b["items"]) for b in bandas] + [0])
-    usado = min(MAX_CELDAS_POR_LINEA, max(usado, 14)) if bandas else 14   # ancho útil de la hoja, en celdas
+    anchos = [max(sum(n for _, _, n in lin) for lin in _repartir_en_lineas(b["items"])) for b in bandas]
+    usado = min(MAX_CELDAS_POR_LINEA, max(anchos + [14]))     # ancho útil de la hoja, en celdas: el del zurro más ancho
     ws.column_dimensions["A"].width = 2
-    for c in range(2, 2 + MAX_CELDAS_POR_LINEA):
+    for c in range(2, 2 + usado):
         ws.column_dimensions[get_column_letter(c)].width = ANCHO_CELDA
     ult = 1 + usado
 
@@ -306,7 +325,8 @@ def _hoja_campo(ws, campo, mapa_zurro):
          "3 celdas = hasta 8 m de ancho · 4 = hasta 16 m · 5 = hasta 32 m · 6 = hasta 64 m · 7 = hasta 128 m · 8 = más de 128 m.", 10, False),
         ("•  X = parcela 1 (abajo a la izquierda).   → entradas, de izquierda a derecha (E1 a En).   ↑ tablones, de abajo hacia arriba (T1 a Tn).   "
          "Las parcelas se numeran entrada por entrada, de abajo hacia arriba.", 10, False),
-        (f"•  Los ZURROS son franjas del campo; dentro de cada una, los ensayos van de izquierda a derecha como están en el lote. {arriba}", 10, False),
+        (f"•  Cada ZURRO es una franja del campo: todos sus ensayos van en la MISMA FILA, de izquierda a derecha como están en el lote. {arriba}",
+         10, False),
     ]
     fila = 4
     for i, (t, tam, neg) in enumerate(leyenda):
@@ -315,24 +335,21 @@ def _hoja_campo(ws, campo, mapa_zurro):
     fila += 1
     unidades = [(1, fila - 1)]        # (fila inicial, fila final) de cada pedazo que no conviene partir al imprimir
 
-    for z, items in enumerate(b["items"] for b in bandas):
-        # --- repartir los recuadros en líneas de hasta MAX_CELDAS_POR_LINEA celdas
-        lineas, actual, usadas = [], [], 0
-        for e in items:
-            d = _dim(e)
-            n = _celdas(e, d)
-            if actual and usadas + n > MAX_CELDAS_POR_LINEA:
-                lineas.append(actual)
-                actual, usadas = [], 0
-            actual.append((e, d, n))
-            usadas += n
-        if actual:
-            lineas.append(actual)
-        _zona_texto(ws, fila, 2, ult, f"ZURRO {z + 1}   ·   {len(items)} ensayo{'s' if len(items) != 1 else ''}", 14, True, alto=26,
-                    color="1F2D3D")
+    for z, b in enumerate(bandas):
+        items = b["items"]
+        lineas = _repartir_en_lineas(items)
+        titulo = f"ZURRO {z + 1}   ·   {len(items)} ensayo{'s' if len(items) != 1 else ''}"
+        if len(lineas) > 1:
+            titulo += f"   ·   (no entra en una fila: sigue en {len(lineas)} filas, siempre de izquierda a derecha)"
+        _zona_texto(ws, fila, 2, ult, titulo, 14, True, alto=26, color="1F2D3D")
         inicio_unidad = fila
         fila += 1
-        for linea in lineas:
+        for k_linea, linea in enumerate(lineas):
+            if k_linea > 0:      # el zurro sigue: se avisa con una franja amarilla para que no parezca otro zurro
+                _zona_texto(ws, fila, 2, ult,
+                            f"▶  ZURRO {z + 1} · continuación: estos ensayos van a la DERECHA de los de la fila de arriba",
+                            10, True, relleno="FFF3CD", alto=19, color="5D4037")
+                fila += 1
             f0 = fila
             lin_nom = max(_lineas(e["nombre"], n, 0.72) for e, _, n in linea)
             lin_tip = max(_lineas(e["tipo"], n, 0.9) for e, _, n in linea)
@@ -349,8 +366,7 @@ def _hoja_campo(ws, campo, mapa_zurro):
             unidades.append((inicio_unidad, fila - 1))
             inicio_unidad = fila
         fila += 1
-        if unidades:
-            unidades[-1] = (unidades[-1][0], fila - 1)
+        unidades[-1] = (unidades[-1][0], fila - 1)
 
     ws.page_setup.orientation = "landscape"
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
